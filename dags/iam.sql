@@ -171,6 +171,10 @@ GRANT DELETE ON garmin.activity_event TO airflow_garmin;
 -- rows on each extract because Garmin's projection dates shift between runs.
 GRANT DELETE ON garmin.menstrual_cycle_tag TO airflow_garmin;
 GRANT DELETE ON garmin.menstrual_cycle_summary TO airflow_garmin;
+-- gear: gear deleted in Garmin Connect is deleted here too. activity_gear:
+-- delete-then-reinsert per gear_id so removed and swapped links propagate.
+GRANT DELETE ON garmin.gear TO airflow_garmin;
+GRANT DELETE ON garmin.activity_gear TO airflow_garmin;
 
 -- Set default privileges for future objects in garmin schema.
 ALTER DEFAULT PRIVILEGES IN SCHEMA garmin

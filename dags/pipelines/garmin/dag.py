@@ -63,6 +63,7 @@ with dag:
             "data_interval_end": (
                 "{{ dag_run.conf.get('data_interval_end') or data_interval_end }}"
             ),
+            "sql_user": config.postgres_user,
         },
         doc_md=(
             "Download data from Garmin Connect for the specified date range. Files are "

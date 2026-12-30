@@ -947,7 +947,11 @@ class TestExtractFunction:
         # Assert.
         mock_discover.assert_called_once()
         mock_extractor_class.assert_called_once_with(
-            date(2025, 1, 1), date(2025, 1, 2), mock_config.data_dirs.ingest, None
+            date(2025, 1, 1),
+            date(2025, 1, 2),
+            mock_config.data_dirs.ingest,
+            None,
+            known_gear_totals=None,
         )
         mock_extractor.authenticate.assert_called_once_with(
             token_store_dir="/fake/token/dir"
@@ -985,7 +989,11 @@ class TestExtractFunction:
         # Assert.
         # Should pass the same date (no subtraction) because start_date == end_date
         mock_extractor_class.assert_called_once_with(
-            date(2025, 1, 1), date(2025, 1, 1), mock_config.data_dirs.ingest, None
+            date(2025, 1, 1),
+            date(2025, 1, 1),
+            mock_config.data_dirs.ingest,
+            None,
+            known_gear_totals=None,
         )
 
     @patch("dags.pipelines.garmin.extract.discover_accounts")
@@ -1073,7 +1081,11 @@ class TestExtractFunction:
 
         # Assert.
         mock_extractor_class.assert_called_once_with(
-            date(2025, 1, 1), date(2025, 1, 2), mock_config.data_dirs.ingest, ["SLEEP"]
+            date(2025, 1, 1),
+            date(2025, 1, 2),
+            mock_config.data_dirs.ingest,
+            ["SLEEP"],
+            known_gear_totals=None,
         )
         mock_extractor.authenticate.assert_called_once_with(
             token_store_dir="/fake/token/dir"
@@ -1201,7 +1213,11 @@ class TestExtractFunction:
 
         # Assert.
         mock_extractor_class.assert_called_once_with(
-            date(2015, 1, 1), date(2015, 1, 30), mock_config.data_dirs.ingest, None
+            date(2015, 1, 1),
+            date(2015, 1, 30),
+            mock_config.data_dirs.ingest,
+            None,
+            known_gear_totals=None,
         )
         mock_extractor.authenticate.assert_called_once_with(
             token_store_dir="/fake/token/dir"
@@ -2005,7 +2021,7 @@ class TestExtractMultiAccount:
 
         # Assert: data_types filter passed to GarminExtractor.
         mock_extractor_class.assert_called_once_with(
-            ANY, ANY, ANY, ["SLEEP", "HEART_RATE"]
+            ANY, ANY, ANY, ["SLEEP", "HEART_RATE"], known_gear_totals=None
         )
 
     @patch("dags.pipelines.garmin.extract.discover_accounts")

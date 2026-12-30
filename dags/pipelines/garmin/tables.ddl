@@ -2375,6 +2375,115 @@ COMMENT ON COLUMN garmin.personal_record.create_ts IS
 
 ----------------------------------------------------------------------------------------
 
+-- Gear table for shoes, bikes, and other gear registered in Garmin Connect.
+CREATE TABLE IF NOT EXISTS garmin.gear (
+    gear_id TEXT PRIMARY KEY
+    , user_id BIGINT NOT NULL REFERENCES garmin.user (user_id)
+    , gear_type TEXT
+    , status TEXT
+    , brand TEXT
+    , model TEXT
+    , name TEXT
+    , first_use_date DATE
+    , retire_date DATE
+
+    -- Usage limits.
+    , usage_type TEXT
+    , max_distance FLOAT
+    , max_duration FLOAT
+
+    -- Usage totals.
+    , activity_count INTEGER
+    , distance FLOAT
+    , duration FLOAT
+
+    -- Audit fields.
+    , create_ts TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    , update_ts TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Create indexes on gear table.
+CREATE INDEX IF NOT EXISTS gear_user_id_idx
+ON garmin.gear (user_id);
+
+-- Table comment.
+COMMENT ON TABLE garmin.gear IS
+'Shoes, bikes, and other gear registered in Garmin Connect. Mirrors the current '
+'state: gear deleted in Garmin Connect is deleted here on the next extract. The '
+'usage totals are only written together with the links in activity_gear and are '
+'used to detect which gear needs its links refreshed.';
+
+-- Column comments for gear table.
+COMMENT ON COLUMN garmin.gear.gear_id IS
+'Garmin gear UUID without dashes.';
+COMMENT ON COLUMN garmin.gear.user_id IS
+'References garmin.user(user_id). Owner of the gear.';
+COMMENT ON COLUMN garmin.gear.gear_type IS
+'Kind of gear (SHOES, BIKE, OTHER).';
+COMMENT ON COLUMN garmin.gear.status IS
+'ACTIVE or RETIRED.';
+COMMENT ON COLUMN garmin.gear.brand IS
+'Brand. May hold the full product name for older gear, with model left NULL.';
+COMMENT ON COLUMN garmin.gear.model IS
+'Model name.';
+COMMENT ON COLUMN garmin.gear.name IS
+'User-defined nickname.';
+COMMENT ON COLUMN garmin.gear.first_use_date IS
+'Date the gear was first used.';
+COMMENT ON COLUMN garmin.gear.retire_date IS
+'Date the gear was retired. NULL while active.';
+COMMENT ON COLUMN garmin.gear.usage_type IS
+'Which limit Garmin tracks the gear against (e.g. DISTANCE).';
+COMMENT ON COLUMN garmin.gear.max_distance IS
+'Distance limit in meters.';
+COMMENT ON COLUMN garmin.gear.max_duration IS
+'Duration limit in seconds.';
+COMMENT ON COLUMN garmin.gear.activity_count IS
+'Number of linked activities reported by Garmin. NULL until the links are '
+'loaded.';
+COMMENT ON COLUMN garmin.gear.distance IS
+'Total distance used in meters. NULL until the links are loaded.';
+COMMENT ON COLUMN garmin.gear.duration IS
+'Total duration used in seconds. NULL until the links are loaded or if not '
+'reported.';
+COMMENT ON COLUMN garmin.gear.create_ts IS
+'Timestamp when the record was created in the database.';
+COMMENT ON COLUMN garmin.gear.update_ts IS
+'Timestamp when the record was last modified in the database.';
+
+----------------------------------------------------------------------------------------
+
+-- Links between gear and activities. An activity can have several pieces of gear.
+-- No foreign key on activity_id, to allow links to activities not extracted yet.
+CREATE TABLE IF NOT EXISTS garmin.activity_gear (
+    gear_id TEXT NOT NULL REFERENCES garmin.gear (gear_id) ON DELETE CASCADE
+    , activity_id BIGINT NOT NULL
+
+    -- Audit fields.
+    , create_ts TIMESTAMPTZ NOT NULL DEFAULT NOW()
+
+    -- Primary key.
+    , PRIMARY KEY (gear_id, activity_id)
+);
+
+-- Create indexes on activity_gear table.
+CREATE INDEX IF NOT EXISTS activity_gear_activity_id_idx
+ON garmin.activity_gear (activity_id);
+
+-- Table comment.
+COMMENT ON TABLE garmin.activity_gear IS
+'Links between gear and the activities it was used for.';
+
+-- Column comments for activity_gear table.
+COMMENT ON COLUMN garmin.activity_gear.gear_id IS
+'References garmin.gear(gear_id).';
+COMMENT ON COLUMN garmin.activity_gear.activity_id IS
+'Garmin activity ID the gear was used for. May not exist in garmin.activity.';
+COMMENT ON COLUMN garmin.activity_gear.create_ts IS
+'Timestamp when the record was created in the database.';
+
+----------------------------------------------------------------------------------------
+
 -- Race predictions table for storing predicted race times.
 CREATE TABLE IF NOT EXISTS garmin.race_predictions (
     user_id BIGINT REFERENCES garmin.user (user_id)

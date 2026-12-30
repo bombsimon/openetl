@@ -21,15 +21,21 @@ import fire
 import pendulum
 import requests
 from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from dags.lib.logging_utils import LOGGER
+from dags.lib.sql_utils import get_lens_engine
 from dags.pipelines.garmin.constants import (
     APIMethodTimeParam,
     GarminDataType,
     GARMIN_DATA_REGISTRY,
+    GearTotals,
 )
 from dags.pipelines.garmin.garmin_client import GarminClient
 from dags.pipelines.garmin.garmin_client.exceptions import GarminConnectionError
+from dags.pipelines.garmin.sqla_models import Gear
 
 # Exception classes considered transient (worth retrying with backoff). All
 # represent network or transport-level failures that typically self-heal in
@@ -188,6 +194,7 @@ class GarminExtractor:
         end_date: date,
         ingest_dir: Path,
         data_types: Optional[List[str]] = None,
+        known_gear_totals: Optional[Dict[str, GearTotals]] = None,
     ) -> None:
         """
         Initialize the Garmin extractor with date range and target directory.
@@ -197,11 +204,14 @@ class GarminExtractor:
         :param ingest_dir: Directory to save extracted files.
         :param data_types: Optional list of data type names to extract (e.g., ['SLEEP',
             'HRV']). If None, extracts all available data types.
+        :param known_gear_totals: Usage totals already loaded, by gear UUID. Gear with
+            unchanged totals does not get its linked activities fetched again.
         """
         self.start_date = start_date
         self.end_date = end_date
         self.ingest_dir = ingest_dir
         self.data_types = data_types
+        self.known_gear_totals = known_gear_totals or {}
         self.garmin_client = None
         self.user_id = None
         self.failures: List[ExtractionFailure] = []
@@ -772,6 +782,9 @@ class GarminExtractor:
         if data_type.api_method_time_param == APIMethodTimeParam.RANGE:
             return self._extract_range(data_type, start_date, end_date)
 
+        if data_type.name == "GEAR":
+            return self._extract_gear(data_type, end_date)
+
         if data_type.api_method_time_param == APIMethodTimeParam.NO_DATE:
             # Process no-date data. Wrap the call in _with_retries so
             # transient network failures absorb the same way they do for
@@ -794,6 +807,82 @@ class GarminExtractor:
         raise ValueError(
             f"Unsupported API method time parameter: {data_type.api_method_time_param}."
         )
+
+    def _extract_gear(self, data_type: GarminDataType, file_date: date) -> List[Path]:
+        """
+        Extract all gear, with linked activities for gear whose totals changed.
+
+        Each saved item gets an ``activityIds`` list, or None when the links were not
+        fetched because they are unchanged, still being computed by Garmin, or failed to
+        load. A failure for one item is recorded and does not affect the others.
+
+        :param data_type: The GEAR data type.
+        :param file_date: Date for timestamp generation used in filename.
+        :return: List of saved file paths.
+        """
+        LOGGER.info(f"{data_type.emoji} Fetching gear data.")
+        gear = _with_retries(self.garmin_client.get_gear)
+
+        # An empty list still has to be saved if gear is stored, so that gear deleted in
+        # Garmin Connect is removed from the database too.
+        if not gear and not self.known_gear_totals:
+            LOGGER.warning(f"⚠️ {data_type.emoji} {data_type.name}: No data available.")
+            return []
+
+        for item in gear:
+            item["activityIds"] = None
+            totals = GearTotals(
+                activity_count=item["numActivitiesLinked"],
+                distance=item.get("distanceUsedMeters"),
+                duration=item.get("durationUsedSeconds"),
+            )
+            if item.get("processing") or totals == self.known_gear_totals.get(
+                item["uuid"]
+            ):
+                continue
+
+            try:
+                item["activityIds"] = self._fetch_gear_activity_ids(
+                    item["uuid"], totals.activity_count
+                )
+            except Exception as e:
+                LOGGER.error(
+                    f"⚠️ {data_type.name} {item['uuid']} failed: "
+                    f"{type(e).__name__}: {e}. Continuing.",
+                    exc_info=True,
+                )
+                self.failures.append(
+                    ExtractionFailure(
+                        user_id=self.user_id or "",
+                        data_type=data_type.name,
+                        date="",
+                        activity_id="",
+                        error=f"Gear {item['uuid']}: {type(e).__name__}: {e}",
+                    )
+                )
+
+            time.sleep(0.1)  # Rate limiting.
+
+        return self._save_garmin_data(gear, data_type, file_date)
+
+    def _fetch_gear_activity_ids(self, gear_id: str, expected_count: int) -> List[int]:
+        """
+        Fetch the activities linked to one piece of gear and verify none are missing.
+
+        :param gear_id: Undashed gear UUID.
+        :param expected_count: Number of linked activities reported by the gear list.
+        :return: List of activity IDs.
+        :raises ValueError: If Garmin returned fewer activities than it reported.
+        """
+        activity_ids = _with_retries(
+            self.garmin_client.get_gear_activity_ids, gear_id, expected_count
+        )
+        if len(activity_ids) < expected_count:
+            raise ValueError(
+                f"Got {len(activity_ids)} of {expected_count} linked activities."
+            )
+
+        return activity_ids
 
     def _save_garmin_data(
         self,
@@ -1278,6 +1367,39 @@ def discover_accounts(
     return accounts
 
 
+def _load_gear_totals(sql_user: str) -> Dict[str, Dict[str, GearTotals]]:
+    """
+    Load the stored usage totals for all gear, grouped by user.
+
+    The totals only save API calls, so a database problem is logged instead of raised
+    and results in the linked activities being fetched for all gear.
+
+    :param sql_user: SQL user (credential file name) to connect as.
+    :return: Dictionary mapping user ID (as a string) to gear UUID to stored totals.
+    """
+    totals_by_user: Dict[str, Dict[str, GearTotals]] = {}
+
+    try:
+        with Session(get_lens_engine(sql_user)) as session:
+            for gear in session.execute(select(Gear)).scalars():
+                totals_by_user.setdefault(str(gear.user_id), {})[gear.gear_id] = (
+                    GearTotals(
+                        activity_count=gear.activity_count,
+                        distance=gear.distance,
+                        duration=gear.duration,
+                    )
+                )
+    except (RuntimeError, SQLAlchemyError):
+        LOGGER.warning(
+            "⚠️ Could not load stored gear totals. Fetching linked activities for all "
+            "gear.",
+            exc_info=True,
+        )
+        return {}
+
+    return totals_by_user
+
+
 def _extract_account(
     extractor: GarminExtractor,
     token_dir: Path,
@@ -1312,6 +1434,7 @@ def extract(
     data_interval_start: Union[str, pendulum.DateTime],
     data_interval_end: Union[str, pendulum.DateTime],
     data_types: Optional[List[str]] = None,
+    sql_user: Optional[str] = None,
     **context,
 ) -> None:
     """
@@ -1353,6 +1476,8 @@ def extract(
         'HRV', 'USER_PROFILE', 'ACTIVITY'], provided in constants.GarminDataRegistry).
         If None, extracts all available data types including FIT activity files.
         If empty list [], skip extraction.
+    :param sql_user: SQL user (credential file name) used to read the stored gear usage
+        totals. If None, linked activities are fetched for all gear.
     :raises AirflowFailException: If every discovered account hit an
         account-level exception (e.g. all-accounts auth failure, DNS
         outage). Marks the run as Failed so the operator is alerted and
@@ -1464,6 +1589,10 @@ def extract(
         data_types = data_types_filter
         LOGGER.info(f"🔍 Data types filter applied: {data_types}.")
 
+    gear_totals_by_user = {}
+    if sql_user and (data_types is None or "GEAR" in data_types):
+        gear_totals_by_user = _load_gear_totals(sql_user)
+
     # Extract data for each account sequentially with error isolation.
     all_garmin_files = []
     all_activity_files = []
@@ -1474,7 +1603,13 @@ def extract(
         LOGGER.info(f"{'=' * 60}")
         LOGGER.info(f"📥 Extracting data for account {user_id}...")
 
-        extractor = GarminExtractor(start_date, end_date, ingest_dir, data_types)
+        extractor = GarminExtractor(
+            start_date,
+            end_date,
+            ingest_dir,
+            data_types,
+            known_gear_totals=gear_totals_by_user.get(user_id),
+        )
         try:
             garmin_files, activity_files = _extract_account(
                 extractor, token_dir, data_types

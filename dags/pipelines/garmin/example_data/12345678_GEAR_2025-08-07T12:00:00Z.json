@@ -1,0 +1,39 @@
+[
+  {
+    "uuid": "0123456789abcdef0123456789abcdef",
+    "gearType": "SHOES",
+    "status": "ACTIVE",
+    "brand": "Example Brand",
+    "model": "Road Shoe",
+    "usageType": "DISTANCE",
+    "maxUsageDistanceMeters": 650000.0,
+    "maxUsageDurationSeconds": 0,
+    "numActivitiesLinked": 2,
+    "distanceUsedMeters": 20500.5,
+    "durationUsedSeconds": 6300,
+    "processing": false,
+    "name": "Daily trainer",
+    "firstUseDate": "2025-08-01",
+    "activityIds": [
+      19983039914,
+      19983039900
+    ]
+  },
+  {
+    "uuid": "fedcba9876543210fedcba9876543210",
+    "gearType": "BIKE",
+    "status": "RETIRED",
+    "brand": "Example Brand",
+    "model": "Gravel Bike",
+    "usageType": "DISTANCE",
+    "maxUsageDistanceMeters": 650000.0,
+    "maxUsageDurationSeconds": 0,
+    "numActivitiesLinked": 12,
+    "distanceUsedMeters": 480250.0,
+    "durationUsedSeconds": 64800,
+    "processing": false,
+    "firstUseDate": "2023-04-10",
+    "retireDate": "2025-06-30",
+    "activityIds": null
+  }
+]

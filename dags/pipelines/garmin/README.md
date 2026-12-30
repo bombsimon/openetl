@@ -23,6 +23,7 @@ The data includes:
 | **Personal Records** | All-time personal bests steps, running, cycling, swimming, strength. | `/personalrecord-service/personalrecord/prs/{display_name}` | [12345678_PERSONAL_RECORDS_2025-08-07T12:00:00Z.json](./example_data/12345678_PERSONAL_RECORDS_2025-08-07T12:00:00Z.json) |
 | **Race Predictions** | Predicted running times based on current fitness level. | `/metrics-service/metrics/racepredictions/latest/{display_name}` | [12345678_RACE_PREDICTIONS_2025-08-07T12:00:00Z.json](./example_data/12345678_RACE_PREDICTIONS_2025-08-07T12:00:00Z.json) |
 | **Running Tolerance** | Daily biomechanical running-load model: total impact load, running distance, tolerated running-load ceiling, and week grouping. Populated only for accounts with a compatible watch. | `/metrics-service/metrics/runningtolerance/stats?startDate={start}&endDate={end}&aggregation=daily` | [12345678_RUNNING_TOLERANCE_2025-08-07T12:00:00Z.json](./example_data/12345678_RUNNING_TOLERANCE_2025-08-07T12:00:00Z.json) |
+| **Gear** | Shoes, bikes, and other gear with usage totals, limits, and the activities each item was used for. | `/gear-service/gear/v2/list`, `/activitylist-service/activities/{gear_id}/gear` | [12345678_GEAR_2025-08-07T12:00:00Z.json](./example_data/12345678_GEAR_2025-08-07T12:00:00Z.json) |
 | **User Profile** | User profile settings including gender, weight, height, birthday, VO2 max (running and cycling), and lactate threshold (speed and heart rate). | `/userprofile-service/userprofile/user-settings` | [12345678_USER_PROFILE_2025-08-07T12:00:00Z.json](./example_data/12345678_USER_PROFILE_2025-08-07T12:00:00Z.json) |
 | **Activities List** | Numerous aggregated metrics for user-recorded activities. | `/activitylist-service/activities/search/activities` | [12345678_ACTIVITIES_LIST_2025-08-07T12:00:00Z.json](./example_data/12345678_ACTIVITIES_LIST_2025-08-07T12:00:00Z.json) |
 | **Multi-Sport Legs** | Per-leg child activities of a multi-sport (duathlon/triathlon) parent, fetched via the parent's `metadataDTO.childIds`. Each leg is stored as its own activity linked by `parent_activity_id`, with per-leg sport aggregates from the leg's `summaryDTO`. | `/activity-service/activity/{activity_id}` | [12345678_MULTISPORT_CHILDREN_20000000001_2025-08-07T12:00:00Z.json](./example_data/12345678_MULTISPORT_CHILDREN_20000000001_2025-08-07T12:00:00Z.json) |
@@ -168,7 +169,9 @@ The task extracts data types defined in [`GARMIN_DATA_REGISTRY`](constants.py#GA
 2. **JSON Wellness Data**: Retrieves 13 different data types using respective API methods defined in the data registry:
    - Daily data types (SLEEP, STRESS, RESPIRATION, etc.) using single date parameters
    - Range data types (ACTIVITIES_LIST) using date range parameters  
-   - No-date data types (PERSONAL_RECORDS, RACE_PREDICTIONS, USER_PROFILE) retrieved once per run
+   - No-date data types (PERSONAL_RECORDS, RACE_PREDICTIONS, USER_PROFILE, GEAR) retrieved once per run
+
+Garmin's activity data has no gear reference, so `GEAR` links are fetched per gear item, one request each. The extract task reads the stored usage totals from `garmin.gear` and only fetches links for items whose activity count, distance, or duration changed. If the totals cannot be read, links are fetched for all gear.
 
 The extract function applies conditional end date logic based on whether the start and end dates differ: if `end_date > start_date`, applies exclusive logic (subtracts 1 day from end_date); if `end_date = start_date`, applies inclusive logic (keeps same date).
 
@@ -208,7 +211,7 @@ The custom process task uses the [`GarminProcessor`](process.py) class that inhe
 * PostGIS-dependent tables (e.g., `garmin.countries`) defined in [`tables_postgis.ddl`](tables_postgis.ddl); apply only when the PostGIS extension is installed.
 * SQLAlchemy ORM models in [`sqla_models.py`](sqla_models.py) extending base class defined in [`sql_utils.make_base()`](../../lib/sql_utils.py#make_base).
 
-The base schema in [`tables.ddl`](tables.ddl) contains 41 tables organized by category. The per-sample time-series tables are TimescaleDB hypertables (created from [`tables_tsdb.ddl`](tables_tsdb.ddl)). When PostGIS is enabled, an additional `garmin.countries` table is created from [`tables_postgis.ddl`](tables_postgis.ddl).
+The base schema in [`tables.ddl`](tables.ddl) contains 43 tables organized by category. The per-sample time-series tables are TimescaleDB hypertables (created from [`tables_tsdb.ddl`](tables_tsdb.ddl)). When PostGIS is enabled, an additional `garmin.countries` table is created from [`tables_postgis.ddl`](tables_postgis.ddl).
 
 **User & Profile (2 tables)**
 ```
@@ -291,11 +294,18 @@ race_predictions (predicted race times)
 ```
 *Foreign keys: all tables → `user.user_id`; `personal_record` → `activity.activity_id` (optional)*
 
+**Gear (2 tables)**
+```
+gear (shoes, bikes, and other gear with usage totals and limits)
+└── activity_gear (links between gear and activities)
+```
+*Foreign keys: `gear` → `user.user_id`; `activity_gear` → `gear.gear_id` (cascade delete). `activity_gear.activity_id` has no foreign key, because gear can be linked to activities that have not been extracted yet.*
+
 **Database Upsert Methods:**
 
 The ETL pipeline uses four complementary methods to populate the Garmin schema tables, each optimized for different data patterns and performance requirements.
 
-**1. Bulk Upsert (`upsert_model_instances`). Used for 27 unique tables.**
+**1. Bulk Upsert (`upsert_model_instances`). Used for 28 unique tables.**
 - **Purpose**: Efficiently handle both inserts and updates using PostgreSQL's `INSERT ... ON CONFLICT DO UPDATE` syntax.
 - **When used**: Standard tables where records may already exist (activities, daily summaries, body metrics, sleep data).
 - **Why**: Provides optimal performance for batch operations while gracefully handling both new records and updates to existing data.
@@ -313,9 +323,9 @@ The ETL pipeline uses four complementary methods to populate the Garmin schema t
 - **Why**: Provides explicit control over insertion order when state management is critical.
 - **Pattern**: Typically follows `session.execute(update())` to modify existing records before inserting new ones.
 
-**3b. Delete+Insert (`session.execute(delete())` + `session.add_all()`). Used for 9 tables.**
+**3b. Delete+Insert (`session.execute(delete())` + `session.add_all()`). Used for 10 tables.**
 - **Purpose**: Full replacement of records for an activity to handle reprocessing where rows can be added, removed, or changed.
-- **When used**: Strength training tables (`strength_exercise`, `strength_set`) and FIT-derived activity tables (`activity_ts_metric`, `activity_split_metric`, `activity_lap_metric`, `activity_path`, `activity_hrv`, `swim_length`, `activity_event`).
+- **When used**: Strength training tables (`strength_exercise`, `strength_set`) and FIT-derived activity tables (`activity_ts_metric`, `activity_split_metric`, `activity_lap_metric`, `activity_path`, `activity_hrv`, `swim_length`, `activity_event`), and `activity_gear`, which is replaced per `gear_id`.
 - **Why**: Standard upsert cannot handle removed rows (orphaned records persist). Delete+insert ensures a clean slate on each reprocessing.
 - **Pattern**: Delete all rows for a given `activity_id`, then insert fresh rows within the same transaction. FIT metric tables use `add_all()` for straightforward ORM inserts. For very large row counts, a bulk insert approach could offer better performance.
 
@@ -439,6 +449,12 @@ The system processes 13 different JSON data types from [`GARMIN_DATA_REGISTRY`](
 * **Database method**: Manual `latest` flag management followed by [`upsert_model_instances`](../../lib/sql_utils.py#upsert_model_instances) with `on_conflict_update=True` and `["user_id", "type_id", "timestamp"]` conflict columns. Sets existing `latest=True` records to `latest=False` for same `user_id` and `type_id`, then upserts new records with `latest=True`. When reprocessing, duplicate `user_id`, `type_id`, `timestamp` combinations are updated, ensuring `latest=True` flag is properly maintained.
 * **Data processing**: Extracts personal achievement records using [`PR_TYPE_LABELS`](constants.py#PR_TYPE_LABELS) mapping for record validation. Creates timezone-aware timestamp objects from `prStartTimeGmt` milliseconds and adds `user_id` foreign key reference. Type IDs 12-16 (steps-based records) use `activity_id=NULL` as they represent daily/weekly/monthly aggregates not tied to specific activities. Activity-based records validate `activity_id` existence to prevent foreign key violations, skipping records for missing activities during backfilling.
 * **Data excluded**: Records with `typeId` not in PR_TYPE_LABELS mapping, records referencing non-existent activities (with warning logged for backfilling scenarios).
+
+**Gear Processing** ([`_process_gear`](process.py#_process_gear))
+* **JSON file structure**: Array with the user's complete current set of gear. Each item has a `uuid`, descriptive fields, usage limits and totals, and `activityIds`, which the extract task adds. `activityIds` is `null` when the links were not fetched because they are unchanged, still being computed by Garmin, or failed to load.
+* **Target tables**: `garmin.gear`, `garmin.activity_gear`.
+* **Database method**: [`upsert_model_instances`](../../lib/sql_utils.py#upsert_model_instances) for `gear` with `["gear_id"]` conflict columns and `on_conflict_update=True`; delete+insert per `gear_id` for `activity_gear`.
+* **Data processing**: Gear missing from the file is deleted together with its links. Usage totals are only stored together with fetched links, so gear whose links failed to load is retried on the next run.
 
 **Race Predictions Processing** ([`_process_race_predictions`](process.py#_process_race_predictions))
 * **JSON file structure**: Root object containing `userId`, `calendarDate`, and predicted race times in seconds (`time5K`, `time10K`, `timeHalfMarathon`, `timeMarathon`).

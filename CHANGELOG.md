@@ -18,6 +18,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Garmin gear** (ported from `garmin-health-data`): new `GEAR` data type for shoes, bikes, and other gear.
+  - `garmin.gear`: active and retired gear with type, brand, model, usage totals, and limits.
+  - `garmin.activity_gear`: links between gear and activities. Garmin's activity data has no gear reference, so the links are fetched per gear item: for all gear on the first run, and after that only for items whose usage totals changed.
+  - The Garmin extract task now reads the stored totals from the `lens` database as `airflow_garmin`. If that fails, it logs a warning and fetches the links for all gear.
+  - Gear deleted in Garmin Connect is deleted from the database.
+
+  **Database migration** (required before the next DAG run, since the `GEAR` file cannot be processed without the tables):
+
+  Run the following SQL against the `lens` database as a superuser (e.g., `postgres`):
+
+  ```sql
+  -- 1. Create the tables (all CREATE statements use IF NOT EXISTS).
+  \i dags/pipelines/garmin/tables.ddl
+
+  -- 2. Grant DELETE. The other permissions are covered by default privileges.
+  GRANT DELETE ON garmin.gear TO airflow_garmin;
+  GRANT DELETE ON garmin.activity_gear TO airflow_garmin;
+  ```
+
 - **Garmin strength training data** ([#113](https://github.com/diegoscarabelli/openetl/issues/113), [#114](https://github.com/diegoscarabelli/openetl/pull/114)): First-class support for strength training activities with two new tables and a new API data source.
   - `garmin.strength_exercise`: Per-exercise aggregates (sets, reps, volume, duration, max weight) derived from `summarizedExerciseSets` in the activities list.
   - `garmin.strength_set`: Per-set granular data (set type, duration, reps, weight, ML-classified exercise name/category) from the `/activity-service/activity/{id}/exerciseSets` API endpoint.
